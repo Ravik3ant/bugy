@@ -1,0 +1,30 @@
+name: bugtriage-env
+version: "1.0"
+description: "LLM agent triages GitHub-style bug reports by classifying severity, component, reproducibility, and duplicate status"
+author: "Ravikant"
+tasks:
+  - id: easy
+    description: "Triage 1 clear, well-written bug report. Classify severity, component, reproducibility."
+  - id: medium
+    description: "Triage 5 mixed-quality bug reports. Some are vague. Partial credit per field."
+  - id: hard
+    description: "Triage 10 bug reports including 3 duplicate pairs. Detect duplicates and triage all."
+action_space: >
+  JSON object with fields:
+  severity (critical|high|medium|low),
+  component (auth|ui|api|database|docs),
+  is_reproducible (bool),
+  is_duplicate (bool),
+  duplicate_of (string|null)
+observation_space: >
+  JSON object with fields:
+  issue_id (string),
+  title (string),
+  body (string),
+  index (int),
+  total_issues (int)
+reward_range: [0.0, 1.0]
+reward_description: >
+  Per-issue score: severity match (0.30, partial credit for adjacent levels),
+  component match (0.30), reproducibility match (0.20), duplicate match (0.20).
+  Episode score = mean of all issue scores.
