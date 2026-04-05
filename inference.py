@@ -1,110 +1,71 @@
-"""Reference inference client for Bugy."""
+"""Hackathon-compatible inference script for Bugy."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import requests
 from openai import OpenAI
-from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 
-API_BASE_URL = os.environ["API_BASE_URL"]
-MODEL_NAME = os.environ["MODEL_NAME"]
-HF_TOKEN = os.environ["HF_TOKEN"]
-ENV_URL = os.environ.get("ENV_URL", "http://localhost:7860")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
+MODEL_NAME = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
+HF_TOKEN = os.getenv("HF_TOKEN")
+LOCAL_IMAGE_NAME = os.getenv("LOCAL_IMAGE_NAME")
 
-client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
+ENV_URL = os.getenv("ENV_URL", "http://localhost:7860").strip().rstrip("/")
+TASK_NAME = os.getenv("TASK_NAME", "easy")
+BENCHMARK = os.getenv("BENCHMARK", "bugy")
+MAX_STEPS = int(os.getenv("MAX_STEPS", "10"))
+TEMPERATURE = 0.0
+MAX_TOKENS = 200
 
 SYSTEM_PROMPT = """You are an expert software engineering lead who triages GitHub issues.
-For each issue you receive, you must classify it with:
-- severity: exactly one of "critical", "high", "medium", "low"
-  - critical: system down, data loss, security breach
-  - high: major feature broken, no workaround
-  - medium: feature partially broken, workaround exists
-  - low: minor issue, cosmetic, typo
-- component: exactly one of "auth", "ui", "api", "database", "docs"
-- is_reproducible: true if steps to reproduce are clear, false if vague
-- is_duplicate: true if this seems like a previously reported issue
-- duplicate_of: the issue ID it duplicates (e.g. "issue_007"), or null
+For each issue you receive, classify it with exactly these fields:
+- severity: one of critical|high|medium|low
+- component: one of auth|ui|api|database|docs
+- is_reproducible: boolean
+- is_duplicate: boolean
+- duplicate_of: issue id string or null
 
-Respond ONLY with a valid JSON object. No explanation. No markdown. Just JSON."""
+Respond only with a JSON object and no additional text."""
 
-
-def _normalize_env_url(env_url: str) -> str:
-    """Normalize common local URL mistakes for the env endpoint."""
-    normalized = env_url.strip().rstrip("/")
-    if normalized.startswith("https://localhost") or normalized.startswith("https://127.0.0.1"):
-        fixed = "http://" + normalized[len("https://") :]
-        print(
-            "[WARNING] ENV_URL uses HTTPS for a local server. "
-            f"Switching to HTTP automatically: {fixed}",
-        )
-        return fixed
-    return normalized
+_VALID_SEVERITY = {"critical", "high", "medium", "low"}
+_VALID_COMPONENT = {"auth", "ui", "api", "database", "docs"}
+_DEFAULT_ACTION: Dict[str, Any] = {
+    "severity": "medium",
+    "component": "api",
+    "is_reproducible": False,
+    "is_duplicate": False,
+    "duplicate_of": None,
+}
 
 
-def _env_post(path: str, payload: Dict[str, Any]) -> requests.Response:
-    """POST helper with actionable network diagnostics."""
-    try:
-        return requests.post(f"{ENV_URL}{path}", json=payload, timeout=30)
-    except requests.RequestException as exc:
-        raise RuntimeError(
-            "Environment request failed. Ensure the FastAPI server is running and "
-            f"ENV_URL is reachable ({ENV_URL}). Original error: {exc}",
-        ) from exc
+def log_start(task: str, env: str, model: str) -> None:
+    print(f"[START] task={task} env={env} model={model}", flush=True)
 
 
-def _check_env_health() -> None:
-    """Fail fast with a clear message when the local env server is unavailable."""
-    try:
-        resp = requests.get(f"{ENV_URL}/health", timeout=10)
-        resp.raise_for_status()
-        payload = resp.json()
-        if payload.get("status") != "ok":
-            raise RuntimeError(f"Unexpected /health payload: {payload}")
-    except Exception as exc:
-        raise RuntimeError(
-            "Cannot reach environment health endpoint. "
-            f"Start server with `uvicorn app:app --host 0.0.0.0 --port 7860` and "
-            f"set ENV_URL correctly (current: {ENV_URL}). Details: {exc}",
-        ) from exc
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
+    done_val = str(done).lower()
+    error_val = error if error else "null"
+    print(
+        f"[STEP] step={step} action={action} reward={reward:.2f} done={done_val} error={error_val}",
+        flush=True,
+    )
 
 
-def _call_model(user_msg: str) -> str:
-    """Call the model with better provider-side error messages."""
-    try:
-        response = client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
-            max_tokens=200,
-            temperature=0.0,
-        )
-    except APIStatusError as exc:
-        raise RuntimeError(
-            "Model API returned an error status. "
-            f"status={exc.status_code}, response={exc.response}",
-        ) from exc
-    except (APIConnectionError, APITimeoutError) as exc:
-        raise RuntimeError(
-            "Model API connection failed. Check API_BASE_URL, MODEL_NAME, and HF_TOKEN. "
-            f"Details: {exc}",
-        ) from exc
-    except Exception as exc:
-        raise RuntimeError(f"Unexpected model call failure: {exc}") from exc
-
-    return response.choices[0].message.content or ""
+def log_end(success: bool, steps: int, score: float, rewards: list[float]) -> None:
+    rewards_str = ",".join(f"{reward:.2f}" for reward in rewards)
+    print(
+        f"[END] success={str(success).lower()} steps={steps} score={score:.2f} rewards={rewards_str}",
+        flush=True,
+    )
 
 
-def parse_action(text: str) -> Dict[str, Any]:
-    """Robust JSON extractor with fallback action."""
+def _extract_json_dict(text: str) -> Dict[str, Any]:
     try:
         parsed = json.loads(text.strip())
         if isinstance(parsed, dict):
@@ -121,7 +82,7 @@ def parse_action(text: str) -> Dict[str, Any]:
         except Exception:
             pass
 
-    obj_match = re.search(r"\{.*?\}", text, re.DOTALL)
+    obj_match = re.search(r"\{.*\}", text, re.DOTALL)
     if obj_match:
         try:
             parsed = json.loads(obj_match.group())
@@ -130,108 +91,102 @@ def parse_action(text: str) -> Dict[str, Any]:
         except Exception:
             pass
 
-    print(f"  [WARNING] Could not parse LLM output: {text[:120]}")
-    return {
-        "severity": "medium",
-        "component": "api",
-        "is_reproducible": False,
-        "is_duplicate": False,
-        "duplicate_of": None,
-    }
+    return dict(_DEFAULT_ACTION)
 
 
-def run_episode(task_level: str) -> float:
-    """Run one full episode and return final mean score."""
-    print(f"\n{'=' * 50}")
-    print(f"TASK LEVEL: {task_level.upper()}")
-    print(f"{'=' * 50}")
+def _sanitize_action(raw_action: Dict[str, Any]) -> Dict[str, Any]:
+    action = dict(_DEFAULT_ACTION)
 
-    reset_resp = _env_post("/reset", {"task_level": task_level})
-    reset_resp.raise_for_status()
-    data = reset_resp.json()
+    severity = str(raw_action.get("severity", action["severity"]))
+    component = str(raw_action.get("component", action["component"]))
+    is_reproducible = bool(raw_action.get("is_reproducible", action["is_reproducible"]))
+    is_duplicate = bool(raw_action.get("is_duplicate", action["is_duplicate"]))
+    duplicate_of = raw_action.get("duplicate_of")
 
-    observation = data.get("observation")
-    scores: list[float] = []
+    action["severity"] = severity if severity in _VALID_SEVERITY else _DEFAULT_ACTION["severity"]
+    action["component"] = component if component in _VALID_COMPONENT else _DEFAULT_ACTION["component"]
+    action["is_reproducible"] = is_reproducible
+    action["is_duplicate"] = is_duplicate
+    action["duplicate_of"] = str(duplicate_of) if duplicate_of is not None else None
 
-    while observation and not data.get("done", False):
-        issue_title = observation["title"]
-        issue_body = observation["body"]
-        total = observation["total_issues"]
-        idx = observation["index"] + 1
+    if not action["is_duplicate"]:
+        action["duplicate_of"] = None
 
-        print(f"\n  Issue {idx}/{total}: {issue_title[:70]}")
+    return action
 
-        user_msg = (
-            f"Issue ID: {observation['issue_id']}\n"
-            f"Title: {issue_title}\n\n"
-            f"{issue_body}"
-        )
-        raw = _call_model(user_msg)
-        action = parse_action(raw)
-        print(
-            "  Agent classified: "
-            f"severity={action.get('severity')} component={action.get('component')} "
-            f"duplicate={action.get('is_duplicate')}"
-        )
 
-        step_resp = _env_post("/step", action)
-        step_resp.raise_for_status()
-        data = step_resp.json()
+def _call_model(client: OpenAI, observation: Dict[str, Any]) -> Dict[str, Any]:
+    issue_id = observation.get("issue_id", "")
+    title = observation.get("title", "")
+    body = observation.get("body", "")
+    user_prompt = f"Issue ID: {issue_id}\nTitle: {title}\n\n{body}"
 
-        reward = float(data.get("reward", 0.0))
-        scores.append(reward)
-        info = data.get("info", {})
-        print(f"  Score: {reward:.3f} | Breakdown: {info.get('field_scores', {})}")
+    completion = client.chat.completions.create(
+        model=MODEL_NAME,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=TEMPERATURE,
+        max_tokens=MAX_TOKENS,
+    )
+    message = completion.choices[0].message.content or ""
+    parsed = _extract_json_dict(message)
+    return _sanitize_action(parsed)
 
-        observation = data.get("observation")
 
-    final_score = sum(scores) / len(scores) if scores else 0.0
-    print(f"\n  FINAL SCORE [{task_level}]: {final_score:.4f}")
-    return final_score
+def _post(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    response = requests.post(f"{ENV_URL}{path}", json=payload, timeout=30)
+    response.raise_for_status()
+    data = response.json()
+    return data if isinstance(data, dict) else {}
 
 
 def main() -> None:
-    global ENV_URL
-    ENV_URL = _normalize_env_url(ENV_URL)
+    rewards: list[float] = []
+    steps_taken = 0
+    score = 0.0
+    success = False
 
-    start_time = time.time()
-    results: Dict[str, float | None] = {}
+    log_start(task=TASK_NAME, env=BENCHMARK, model=MODEL_NAME)
 
-    print("CONFIG")
-    print(f"  ENV_URL      : {ENV_URL}")
-    print(f"  API_BASE_URL : {API_BASE_URL}")
-    print(f"  MODEL_NAME   : {MODEL_NAME}")
-    print(f"  HF_TOKEN_SET : {bool(HF_TOKEN)}")
+    try:
+        if not HF_TOKEN:
+            raise RuntimeError("HF_TOKEN is required")
 
-    _check_env_health()
+        client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
+        data = _post("/reset", {"task_level": TASK_NAME})
+        done = bool(data.get("done", False))
+        observation = data.get("observation")
 
-    for task_level in ["easy", "medium", "hard"]:
-        elapsed = time.time() - start_time
-        if elapsed > 18 * 60:
-            print(f"[WARNING] Approaching 20 minute limit. Skipping {task_level}.")
-            results[task_level] = None
-            continue
+        for step in range(1, MAX_STEPS + 1):
+            if done or not observation:
+                break
 
-        try:
-            score = run_episode(task_level)
-            results[task_level] = score
-        except Exception as exc:
-            print(f"[ERROR] {task_level} failed: {exc}")
-            results[task_level] = 0.0
+            action = _call_model(client, observation)
+            action_str = json.dumps(action, separators=(",", ":"))
 
-    print(f"\n{'=' * 50}")
-    print("FINAL RESULTS")
-    print(f"{'=' * 50}")
-    for level, score in results.items():
-        status = f"{score:.4f}" if score is not None else "SKIPPED"
-        print(f"  {level:10s}: {status}")
+            data = _post("/step", action)
+            reward = float(data.get("reward", 0.0) or 0.0)
+            done = bool(data.get("done", False))
+            info = data.get("info") if isinstance(data.get("info"), dict) else {}
+            error = data.get("last_action_error") or info.get("error")
 
-    completed = [score for score in results.values() if score is not None]
-    if completed:
-        print(f"  {'OVERALL':10s}: {sum(completed) / len(completed):.4f}")
+            rewards.append(reward)
+            steps_taken = step
+            log_step(step=step, action=action_str, reward=reward, done=done, error=error)
 
-    total_time = time.time() - start_time
-    print(f"\nTotal runtime: {total_time / 60:.2f} minutes")
+            observation = data.get("observation")
+
+        score = sum(rewards) / len(rewards) if rewards else 0.0
+        score = min(max(score, 0.0), 1.0)
+        success = bool(done)
+
+    except Exception:
+        success = False
+
+    finally:
+        log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
 
 
 if __name__ == "__main__":
