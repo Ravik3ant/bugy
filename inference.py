@@ -1,4 +1,4 @@
-"""Reference inference client for BugTriage-Env."""
+"""Reference inference client for Bugy."""
 
 from __future__ import annotations
 

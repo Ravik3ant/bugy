@@ -9,7 +9,7 @@ from issues import ISSUES
 from models import EnvState, IssueObservation, StepResult, TriageAction
 
 
-class BugTriageEnv:
+class BugyEnv:
     VALID_SEVERITIES = ["critical", "high", "medium", "low"]
     VALID_COMPONENTS = ["auth", "ui", "api", "database", "docs"]
 

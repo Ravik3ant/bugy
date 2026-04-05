@@ -1,5 +1,5 @@
 ---
-title: BugTriage-Env
+title: Bugy
 emoji: "🐞"
 colorFrom: blue
 colorTo: green
@@ -7,13 +7,13 @@ sdk: docker
 pinned: false
 ---
 
-# BugTriage-Env
+# Bugy
 
 An OpenEnv-compatible environment for evaluating how well LLM agents triage GitHub-style bug reports.
 
 ## What It Does
 
-BugTriage-Env presents an agent with realistic issue reports and asks for a structured triage decision. The agent must classify severity, owning component, reproducibility, and duplicate status. The environment scores each prediction with partial credit, so models are rewarded for being directionally correct even when not perfectly accurate.
+Bugy presents an agent with realistic issue reports and asks for a structured triage decision. The agent must classify severity, owning component, reproducibility, and duplicate status. The environment scores each prediction with partial credit, so models are rewarded for being directionally correct even when not perfectly accurate.
 
 ## Task Levels
 
@@ -110,15 +110,15 @@ Important: `ENV_URL` must be `http://...` (not `https://...`) for local Uvicorn.
 ## Docker Setup
 
 ```bash
-docker build -t bugtriage-env .
-docker run -p 7860:7860 bugtriage-env
+docker build -t bugy .
+docker run -p 7860:7860 bugy
 ```
 
 ## Podman Setup
 
 ```bash
-podman build -t bugtriage-env .
-podman run --rm -p 7860:7860 bugtriage-env
+podman build -t bugy .
+podman run --rm -p 7860:7860 bugy
 ```
 
 Quick container health check:

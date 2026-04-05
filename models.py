@@ -1,4 +1,4 @@
-"""Pydantic models for BugTriage environment requests and responses."""
+"""Pydantic models for Bugy environment requests and responses."""
 
 from __future__ import annotations
 

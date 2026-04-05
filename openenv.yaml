@@ -1,4 +1,4 @@
-name: bugtriage-env
+name: bugy
 version: "1.0"
 description: "LLM agent triages GitHub-style bug reports by classifying severity, component, reproducibility, and duplicate status"
 author: "Ravikant"

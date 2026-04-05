@@ -1,4 +1,4 @@
-"""FastAPI app exposing BugTriage environment endpoints."""
+"""FastAPI app exposing Bugy environment endpoints."""
 
 from __future__ import annotations
 
@@ -8,10 +8,10 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from environment import BugTriageEnv
+from environment import BugyEnv
 
 
-app = FastAPI(title="BugTriage-Env", version="1.0")
+app = FastAPI(title="Bugy", version="1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -20,7 +20,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-env = BugTriageEnv()
+env = BugyEnv()
 
 
 @app.get("/health")
@@ -32,7 +32,7 @@ def health() -> Dict[str, str]:
 @app.get("/")
 def root() -> Dict[str, str]:
     print("[GET] /")
-    return {"name": "BugTriage-Env", "status": "ready", "version": "1.0"}
+    return {"name": "Bugy", "status": "ready", "version": "1.0"}
 
 
 @app.post("/reset")
